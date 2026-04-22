@@ -1,0 +1,13 @@
+{
+    "tasks": {
+        "dev": "deno run -A --env-file=.env --watch main.ts",
+        "start": "deno run -A main.ts"
+    },
+    "deploy": {
+        "entrypoint": "main.ts",
+        "include": [
+            "main.ts",
+            "site/**"
+        ]
+    }
+}

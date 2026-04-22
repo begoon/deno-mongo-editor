@@ -1,0 +1,38 @@
+<div id="create" class="mb-4 rounded border border-blue-300 bg-blue-50 p-4">
+    {{errorLine}}
+    <form hx-post="/new" hx-target="#create" hx-swap="outerHTML">
+        <div class="mb-3 flex flex-col gap-3">
+            <input
+                type="text"
+                name="id"
+                value="{{idVal}}"
+                placeholder='_id (string, number, or leave blank for auto ObjectId)'
+                class="rounded border border-gray-300 px-3 py-2 font-mono text-sm"
+            />
+            <textarea
+                name="value"
+                rows="6"
+                required
+                placeholder='Document JSON (e.g. {"name": "acme", "active": true})'
+                class="rounded border border-gray-300 px-3 py-2 font-mono text-sm"
+            >{{valueVal}}</textarea>
+        </div>
+        <div class="flex items-center gap-2">
+            <button
+                type="submit"
+                class="rounded bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-700"
+            >
+                Save
+            </button>
+            <button
+                type="button"
+                hx-get="/create/cancel"
+                hx-target="#create"
+                hx-swap="outerHTML"
+                class="rounded border border-gray-300 px-3 py-1.5 text-sm text-gray-700 hover:bg-gray-50"
+            >
+                Cancel
+            </button>
+        </div>
+    </form>
+</div>
