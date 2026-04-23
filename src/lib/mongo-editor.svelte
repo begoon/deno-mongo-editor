@@ -8,7 +8,15 @@
         parseJsonObject,
     } from "$lib/mongo";
 
-    let { docs, onChange }: { docs: MongoDoc[]; onChange: () => Promise<void> } = $props();
+    let {
+        docs,
+        onChange,
+        timedFetch,
+    }: {
+        docs: MongoDoc[];
+        onChange: () => Promise<void>;
+        timedFetch: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+    } = $props();
 
     let editingId = $state<MongoId | null>(null);
     let editValue = $state("");
@@ -52,7 +60,7 @@
         if (editingId === null || !editValid) return;
         const body = parseJsonObject(editValue);
         if (!body) return;
-        await fetch("/api/doc", {
+        await timedFetch("/api/doc", {
             method: "POST",
             headers: { "content-type": "application/json" },
             body: JSON.stringify({ id: editingId, body }),
@@ -67,7 +75,7 @@
 
     async function handleDelete(doc: MongoDoc) {
         if (!confirm(`Delete "${doc.idDisplay}"?`)) return;
-        await fetch("/api/doc", {
+        await timedFetch("/api/doc", {
             method: "DELETE",
             headers: { "content-type": "application/json" },
             body: JSON.stringify({ id: doc.id }),
@@ -99,7 +107,7 @@
         const payload = parsedId === null
             ? { auto: true, body }
             : { id: parsedId, body };
-        const res = await fetch("/api/doc", {
+        const res = await timedFetch("/api/doc", {
             method: "POST",
             headers: { "content-type": "application/json" },
             body: JSON.stringify(payload),

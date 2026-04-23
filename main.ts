@@ -6,7 +6,7 @@
 // Run locally: deno task dev
 // Deploy:      Deno Deploy, with MONGODB_URI set in the project env.
 
-import { type Collection, type Document, MongoClient, ObjectId } from "npm:mongodb@6";
+import { type Document, MongoClient, ObjectId } from "mongodb";
 
 const COLLECTION_NAME = "registry";
 
@@ -17,16 +17,10 @@ interface Entry {
     doc: Record<string, unknown>; // full document, including _id
 }
 
-let _col: Collection<Document> | null = null;
-async function getCollection(): Promise<Collection<Document>> {
-    if (_col) return _col;
-    const uri = Deno.env.get("MONGODB_URI");
-    if (!uri) throw new Error("MONGODB_URI is not set");
-    const client = new MongoClient(uri);
-    await client.connect();
-    _col = client.db().collection(COLLECTION_NAME);
-    return _col;
-}
+const MONGODB_URI = Deno.env.get("MONGODB_URI");
+if (!MONGODB_URI) throw new Error("MONGODB_URI is not set");
+// The driver lazily opens the pool on first operation, so no await needed here.
+const collection = new MongoClient(MONGODB_URI).db().collection<Document>(COLLECTION_NAME);
 
 // --- _id encoding --------------------------------------------------------
 // _ids can be ObjectId, string, number, or boolean. We transport them as
@@ -126,14 +120,12 @@ function esc(s: string): string {
 // --- data access --------------------------------------------------------
 
 async function listEntries(): Promise<Entry[]> {
-    const col = await getCollection();
-    const docs = await col.find({}).toArray();
+    const docs = await collection.find({}).toArray();
     return docs.map((d) => ({ id: d._id as MongoId, doc: d as Record<string, unknown> }));
 }
 
 async function findEntry(id: MongoId): Promise<Entry | null> {
-    const col = await getCollection();
-    const doc = await col.findOne({ _id: id as Document["_id"] });
+    const doc = await collection.findOne({ _id: id as Document["_id"] });
     if (!doc) return null;
     return { id: doc._id as MongoId, doc: doc as Record<string, unknown> };
 }
@@ -194,9 +186,10 @@ function renderEditRow(entry: Entry): string {
 
 function renderTbody(entries: Entry[], oob = false): string {
     const oobAttr = oob ? ' hx-swap-oob="outerHTML"' : "";
-    const body = entries.length === 0
-        ? render(TMPL.tbodyEmpty, { oobAttr })
-        : render(TMPL.tbody, { oobAttr, rows: entries.map(renderRow).join("") });
+    const body =
+        entries.length === 0
+            ? render(TMPL.tbodyEmpty, { oobAttr })
+            : render(TMPL.tbody, { oobAttr, rows: entries.map(renderRow).join("") });
     return oob ? `<template>${body}</template>` : body;
 }
 
@@ -255,7 +248,7 @@ function json(data: unknown, status = 200): Response {
 }
 
 interface ApiDoc {
-    id?: unknown;   // encoded _id (primitive or {$oid}); omit when auto === true
+    id?: unknown; // encoded _id (primitive or {$oid}); omit when auto === true
     auto?: boolean; // when true, let Mongo assign an ObjectId
     body?: unknown; // document body (JSON object, no _id)
 }
@@ -328,12 +321,9 @@ async function handle(req: Request): Promise<Response> {
         if (id === null) return html("bad id", 400);
         const value = parseValueInput(valRaw);
         if (!value) return html("value must be a JSON object", 400);
-        const col = await getCollection();
-        await col.replaceOne(
-            { _id: id as Document["_id"] },
-            { _id: id, ...value } as Document,
-            { upsert: true },
-        );
+        await collection.replaceOne({ _id: id as Document["_id"] }, { _id: id, ...value } as Document, {
+            upsert: true,
+        });
         return html(renderRow({ id, doc: { _id: id, ...value } }));
     }
 
@@ -349,12 +339,10 @@ async function handle(req: Request): Promise<Response> {
         if (!value) {
             return html(renderCreateForm("Value must be a JSON object.", idRaw, valRaw));
         }
-        const col = await getCollection();
-        const toInsert: Document = parsedId === "auto"
-            ? (value as Document)
-            : ({ _id: parsedId, ...value } as Document);
+        const toInsert: Document =
+            parsedId === "auto" ? (value as Document) : ({ _id: parsedId, ...value } as Document);
         try {
-            await col.insertOne(toInsert);
+            await collection.insertOne(toInsert);
         } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
             return html(renderCreateForm(`Insert failed: ${msg}`, idRaw, valRaw));
@@ -366,8 +354,7 @@ async function handle(req: Request): Promise<Response> {
     if (method === "DELETE" && pathname === "/entry") {
         const id = decodeId(url.searchParams.get("k"));
         if (id === null) return html("bad id", 400);
-        const col = await getCollection();
-        await col.deleteOne({ _id: id as Document["_id"] });
+        await collection.deleteOne({ _id: id as Document["_id"] });
         return html("");
     }
 
@@ -381,12 +368,11 @@ async function handle(req: Request): Promise<Response> {
     if (pathname === "/api/doc" && (method === "POST" || method === "DELETE")) {
         const body = (await req.json().catch(() => null)) as ApiDoc | null;
         if (!body) return json({ error: "Invalid JSON body" }, 400);
-        const col = await getCollection();
 
         if (method === "DELETE") {
             const id = jsonableToId(body.id);
             if (id === null) return json({ error: "Invalid id" }, 400);
-            await col.deleteOne({ _id: id as Document["_id"] });
+            await collection.deleteOne({ _id: id as Document["_id"] });
             return json({ ok: true });
         }
 
@@ -396,12 +382,12 @@ async function handle(req: Request): Promise<Response> {
             return json({ error: "body must be a JSON object" }, 400);
         }
         if (body.auto) {
-            const { insertedId } = await col.insertOne(value as Document);
+            const { insertedId } = await collection.insertOne(value as Document);
             return json({ ok: true, id: idToJsonable(insertedId) });
         }
         const id = jsonableToId(body.id);
         if (id === null) return json({ error: "Invalid id" }, 400);
-        await col.replaceOne(
+        await collection.replaceOne(
             { _id: id as Document["_id"] },
             { _id: id, ...(value as Record<string, unknown>) } as Document,
             { upsert: true },
