@@ -1,0 +1,340 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>MongoDB Editor (VanJS)</title>
+        <script src="https://cdn.tailwindcss.com"></script>
+    </head>
+    <body>
+        <div id="app"></div>
+        <script type="module">
+            import van from "https://cdn.jsdelivr.net/npm/vanjs-core@1.6.0/src/van.min.js";
+
+            const { a, button, div, h1, input, p, span, table, tbody, td, textarea, th, thead, tr } = van.tags;
+
+            // --- _id helpers (mirrors src/lib/mongo.ts) ---
+
+            function idsEqual(x, y) {
+                if (typeof x === "object" && typeof y === "object" && x && y) {
+                    return "$oid" in x && "$oid" in y && x.$oid === y.$oid;
+                }
+                return x === y;
+            }
+
+            function parseIdInput(raw) {
+                const t = raw.trim();
+                if (t === "") return null;
+                if (t === "true") return true;
+                if (t === "false") return false;
+                if (t.startsWith("{")) {
+                    try {
+                        const j = JSON.parse(t);
+                        if (j && typeof j === "object" && typeof j.$oid === "string") return { $oid: j.$oid };
+                        return "invalid";
+                    } catch {
+                        return "invalid";
+                    }
+                }
+                if (/^-?\d+(\.\d+)?$/.test(t)) return Number(t);
+                return t;
+            }
+
+            function parseJsonObject(raw) {
+                const t = raw.trim();
+                if (t === "") return {};
+                try {
+                    const j = JSON.parse(t);
+                    if (j && typeof j === "object" && !Array.isArray(j)) return j;
+                    return null;
+                } catch {
+                    return null;
+                }
+            }
+
+            // --- state ---
+
+            const docs = van.state([]);
+            const loaded = van.state(false);
+            const lastLatencyMs = van.state(null);
+            const inFlight = van.state(false);
+
+            const editingId = van.state(null);
+            const editValue = van.state("");
+            const editValid = van.state(true);
+
+            const search = van.state("");
+
+            const creating = van.state(false);
+            const newId = van.state("");
+            const newIdValid = van.state(true);
+            const newValue = van.state("");
+            const newValueValid = van.state(true);
+            const createError = van.state("");
+
+            const filteredDocs = van.derive(() => {
+                const q = search.val.trim().toLowerCase();
+                if (q === "") return docs.val;
+                return docs.val.filter((d) =>
+                    d.idDisplay.toLowerCase().includes(q) ||
+                    JSON.stringify(d.body).toLowerCase().includes(q)
+                );
+            });
+
+            // --- network ---
+
+            async function timedFetch(req, init) {
+                inFlight.val = true;
+                const t0 = performance.now();
+                try {
+                    return await fetch(req, init);
+                } finally {
+                    lastLatencyMs.val = Math.round(performance.now() - t0);
+                    inFlight.val = false;
+                }
+            }
+
+            async function loadDocs() {
+                const res = await timedFetch("/api/docs");
+                docs.val = await res.json();
+                loaded.val = true;
+            }
+
+            // --- handlers ---
+
+            function startEdit(doc) {
+                editValue.val = JSON.stringify(doc.body, null, 2);
+                editValid.val = true;
+                editingId.val = doc.id;
+            }
+
+            function cancelEdit() {
+                editingId.val = null;
+            }
+
+            async function handleSave() {
+                if (editingId.rawVal === null || !editValid.rawVal) return;
+                const body = parseJsonObject(editValue.rawVal);
+                if (!body) return;
+                await timedFetch("/api/doc", {
+                    method: "POST",
+                    headers: { "content-type": "application/json" },
+                    body: JSON.stringify({ id: editingId.rawVal, body }),
+                });
+                editingId.val = null;
+                await loadDocs();
+            }
+
+            async function handleDelete(doc) {
+                if (!confirm(`Delete "${doc.idDisplay}"?`)) return;
+                await timedFetch("/api/doc", {
+                    method: "DELETE",
+                    headers: { "content-type": "application/json" },
+                    body: JSON.stringify({ id: doc.id }),
+                });
+                await loadDocs();
+            }
+
+            function startCreate() {
+                creating.val = true;
+            }
+
+            function cancelCreate() {
+                creating.val = false;
+                newId.val = "";
+                newValue.val = "";
+                newIdValid.val = true;
+                newValueValid.val = true;
+                createError.val = "";
+            }
+
+            async function handleCreate() {
+                const body = parseJsonObject(newValue.rawVal);
+                if (!body) {
+                    newValueValid.val = false;
+                    return;
+                }
+                const parsedId = parseIdInput(newId.rawVal);
+                if (parsedId === "invalid") {
+                    newIdValid.val = false;
+                    return;
+                }
+                const payload = parsedId === null ? { auto: true, body } : { id: parsedId, body };
+                const res = await timedFetch("/api/doc", {
+                    method: "POST",
+                    headers: { "content-type": "application/json" },
+                    body: JSON.stringify(payload),
+                });
+                if (!res.ok) {
+                    const data = await res.json().catch(() => ({ error: "Insert failed" }));
+                    createError.val = data.error ?? "Insert failed";
+                    return;
+                }
+                cancelCreate();
+                await loadDocs();
+            }
+
+            // --- views ---
+
+            function EditCell() {
+                return div(
+                    textarea({
+                        value: editValue.rawVal,
+                        oninput: (e) => {
+                            editValue.val = e.currentTarget.value;
+                            editValid.val = parseJsonObject(e.currentTarget.value) !== null;
+                        },
+                        onkeydown: (e) => { if (e.key === "Escape") cancelEdit(); },
+                        rows: 10,
+                        class: () => `w-full rounded border px-2 py-1 font-mono text-sm ${
+                            editValid.val ? "border-gray-300" : "border-red-500 bg-red-50"
+                        }`,
+                    }),
+                    div({ class: "mt-1.5 flex gap-2" },
+                        button({
+                            onclick: handleSave,
+                            disabled: () => !editValid.val,
+                            class: "rounded bg-blue-600 px-3 py-1 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-40",
+                        }, "Save"),
+                        button({
+                            onclick: cancelEdit,
+                            class: "rounded border border-gray-300 px-3 py-1 text-sm text-gray-700 hover:bg-gray-50",
+                        }, "Cancel"),
+                    ),
+                );
+            }
+
+            function DisplayCell(doc) {
+                return button({
+                    onclick: () => startEdit(doc),
+                    class: "w-full cursor-pointer text-left font-mono text-sm whitespace-pre-wrap hover:bg-gray-50",
+                    title: "Click to edit",
+                }, JSON.stringify(doc.body));
+            }
+
+            function Row(doc, isEditing) {
+                return tr({ class: "group border-b border-gray-100" },
+                    td({ class: "w-1/3 py-2 pr-4 align-top" },
+                        button({
+                            onclick: () => handleDelete(doc),
+                            class: "w-full cursor-pointer text-left font-mono text-sm text-red-700 hover:text-red-900 hover:underline",
+                            title: "Click to delete",
+                        }, doc.idDisplay),
+                    ),
+                    td({ class: "py-2 align-top" }, isEditing ? EditCell() : DisplayCell(doc)),
+                );
+            }
+
+            function TableBody() {
+                const list = filteredDocs.val;
+                const eId = editingId.val;
+                if (list.length === 0) {
+                    return tbody(tr(td(
+                        { colspan: 2, class: "py-8 text-center text-sm text-gray-400" },
+                        'No documents. Click "Create…" to add one.',
+                    )));
+                }
+                return tbody(...list.map((d) => Row(d, eId !== null && idsEqual(eId, d.id))));
+            }
+
+            function CreateForm() {
+                return div({ class: "mb-4 rounded border border-blue-300 bg-blue-50 p-4" },
+                    () => createError.val ? p({ class: "mb-2 text-sm text-red-700" }, createError.val) : "",
+                    div({ class: "mb-3 flex flex-col gap-3" },
+                        input({
+                            type: "text",
+                            value: newId.rawVal,
+                            oninput: (e) => {
+                                newId.val = e.currentTarget.value;
+                                newIdValid.val = e.currentTarget.value.trim() === "" || parseIdInput(e.currentTarget.value) !== "invalid";
+                            },
+                            onkeydown: (e) => { if (e.key === "Escape") cancelCreate(); },
+                            placeholder: "_id (string, number, or leave blank for auto ObjectId)",
+                            class: () => `rounded border px-3 py-2 font-mono text-sm ${
+                                newIdValid.val ? "border-gray-300" : "border-red-500 bg-red-50"
+                            }`,
+                        }),
+                        textarea({
+                            value: newValue.rawVal,
+                            oninput: (e) => {
+                                newValue.val = e.currentTarget.value;
+                                newValueValid.val = parseJsonObject(e.currentTarget.value) !== null;
+                            },
+                            onkeydown: (e) => { if (e.key === "Escape") cancelCreate(); },
+                            rows: 6,
+                            placeholder: 'Document JSON (e.g. {"name": "acme", "active": true})',
+                            class: () => `rounded border px-3 py-2 font-mono text-sm ${
+                                newValue.val === "" || newValueValid.val ? "border-gray-300" : "border-red-500 bg-red-50"
+                            }`,
+                        }),
+                    ),
+                    div({ class: "flex items-center gap-2" },
+                        button({
+                            onclick: handleCreate,
+                            disabled: () => !newIdValid.val || !newValueValid.val || !newValue.val.trim(),
+                            class: "rounded bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-40",
+                        }, "Save"),
+                        button({
+                            onclick: cancelCreate,
+                            class: "rounded border border-gray-300 px-3 py-1.5 text-sm text-gray-700 hover:bg-gray-50",
+                        }, "Cancel"),
+                    ),
+                );
+            }
+
+            function Editor() {
+                return div(
+                    div({ class: "mb-4 flex items-center justify-between" },
+                        h1({ class: "text-2xl font-bold" },
+                            "MongoDB Editor ",
+                            span({ class: "text-sm font-normal text-gray-400" }, "vanjs · registry"),
+                        ),
+                        div({ class: "flex items-center gap-3" },
+                            input({
+                                type: "text",
+                                value: search,
+                                oninput: (e) => { search.val = e.currentTarget.value; },
+                                placeholder: "Filter...",
+                                class: "rounded border border-gray-300 px-3 py-2 text-sm",
+                            }),
+                            () => creating.val ? "" : button({
+                                onclick: startCreate,
+                                class: "rounded bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700",
+                            }, "Create…"),
+                        ),
+                    ),
+                    () => creating.val ? CreateForm() : "",
+                    table({ class: "w-full border-collapse" },
+                        thead(tr({ class: "border-b border-gray-300 text-left text-sm text-gray-500" },
+                            th({ class: "w-1/3 py-2 pr-4 font-medium" }, "_id"),
+                            th({ class: "py-2 font-medium" }, "Document"),
+                        )),
+                        TableBody,
+                    ),
+                );
+            }
+
+            function App() {
+                loadDocs();
+                return div({ class: "mx-auto max-w-4xl p-6" },
+                    div({ class: "mb-2 flex items-center justify-between text-xs" },
+                        span({
+                            class: "font-mono text-gray-500",
+                            title: "Round-trip time of the last /api request, measured in the browser",
+                        },
+                            () => inFlight.val
+                                ? span({ class: "text-gray-400" }, "backend: …")
+                                : lastLatencyMs.val !== null
+                                    ? `backend: ${lastLatencyMs.val} ms`
+                                    : "",
+                        ),
+                        a({ href: "/", class: "text-blue-600 hover:underline" }, "← htmx version"),
+                    ),
+                    () => loaded.val ? Editor() : p({ class: "text-sm text-gray-400" }, "Loading…"),
+                );
+            }
+
+            van.add(document.getElementById("app"), App());
+        </script>
+    </body>
+</html>

@@ -7,7 +7,8 @@
         "entrypoint": "main.ts",
         "include": [
             "main.ts",
-            "site/**"
+            "site/**",
+            "vanjs/**"
         ]
     }
 }

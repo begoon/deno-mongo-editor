@@ -1,7 +1,8 @@
-// MongoDB "registry" editor. Serves two UIs over the same collection:
+// MongoDB "registry" editor. Serves three UIs over the same collection:
 //   /          htmx SPA (templates in site/templates/)
 //   /svelte    pre-built Svelte SPA (single file at site/svelte.html)
-//   /api/docs  JSON list used by the Svelte client
+//   /vanjs     no-build VanJS SPA   (single file at vanjs/vanjs.html, CDN-loaded)
+//   /api/docs  JSON list used by the Svelte / VanJS clients
 //   /api/doc   JSON upsert (POST) / delete (DELETE)
 // Run locally: deno task dev
 // Deploy:      Deno Deploy, with MONGODB_URI set in the project env.
@@ -213,17 +214,21 @@ function renderPage(entries: Entry[]): string {
     });
 }
 
-// --- Svelte bundle -------------------------------------------------------
+// --- SPA bundles ---------------------------------------------------------
+// Svelte is pre-built into a single HTML at site/svelte.html.
+// VanJS needs no build — vanjs/vanjs.html is served as-is (Tailwind + VanJS via CDN).
 
-let _svelteHtml: string | null | undefined;
-function loadSvelteHtml(): string | null {
-    if (_svelteHtml !== undefined) return _svelteHtml;
+const _bundleCache = new Map<string, string | null>();
+function loadStatic(relPath: string): string | null {
+    if (_bundleCache.has(relPath)) return _bundleCache.get(relPath)!;
+    let content: string | null;
     try {
-        _svelteHtml = Deno.readTextFileSync(new URL("./site/svelte.html", import.meta.url));
+        content = Deno.readTextFileSync(new URL(`./${relPath}`, import.meta.url));
     } catch {
-        _svelteHtml = null;
+        content = null;
     }
-    return _svelteHtml;
+    _bundleCache.set(relPath, content);
+    return content;
 }
 
 const NOT_BUILT_HTML = `<!doctype html><meta charset="utf-8"><title>Not built</title>
@@ -272,8 +277,13 @@ async function handle(req: Request): Promise<Response> {
     }
 
     if (method === "GET" && (pathname === "/svelte" || pathname === "/svelte/")) {
-        const body = loadSvelteHtml();
-        return html(body ?? NOT_BUILT_HTML, body ? 200 : 200);
+        const body = loadStatic("site/svelte.html");
+        return html(body ?? NOT_BUILT_HTML);
+    }
+
+    if (method === "GET" && (pathname === "/vanjs" || pathname === "/vanjs/")) {
+        const body = loadStatic("vanjs/vanjs.html");
+        return html(body ?? "vanjs.html missing");
     }
 
     // --- htmx fragments ---
